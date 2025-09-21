@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Tic Tac Toe</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
+</head>
+<body>
+<div class="container">
+    <h1>Tic Tac Toe</h1>
+
+    <!-- Timer -->
+    <div id="timer">X's turn: 30s</div>
+
+    <!-- Game mode selection -->
+    <div id="menu">
+        <label>Select Mode:</label>
+        <button onclick="startGame(false)">2 Player</button>
+        <button onclick="showDifficulty()">Play vs AI</button>
+    </div>
+
+    <!-- Difficulty selection -->
+    <div id="difficulty" style="display:none;">
+        <label>Select AI Difficulty:</label>
+        <button onclick="startGame(true, 'easy')">Easy</button>
+        <button onclick="startGame(true, 'medium')">Medium</button>
+        <button onclick="startGame(true, 'hard')">Hard</button>
+    </div>
+
+    <!-- Game board -->
+    <table id="board">
+        <tr>
+            <td onclick="handleMove(0,0)"></td>
+            <td onclick="handleMove(0,1)"></td>
+            <td onclick="handleMove(0,2)"></td>
+        </tr>
+        <tr>
+            <td onclick="handleMove(1,0)"></td>
+            <td onclick="handleMove(1,1)"></td>
+            <td onclick="handleMove(1,2)"></td>
+        </tr>
+        <tr>
+            <td onclick="handleMove(2,0)"></td>
+            <td onclick="handleMove(2,1)"></td>
+            <td onclick="handleMove(2,2)"></td>
+        </tr>
+    </table>
+
+    <!-- Reset / Replay -->
+    <div id="controls" style="margin-top:15px;">
+        <button onclick="startGame(window.aiMode, window.difficulty)">Reset / Replay</button>
+    </div>
+</div>
+
+<script>
+let board = [];
+window.currentPlayer = 'X';
+window.aiMode = false;
+window.difficulty = 'easy';
+let timerInterval = null;
+let timeLeft = 30;
+
+// Show difficulty buttons
+function showDifficulty() {
+    document.getElementById('menu').style.display = 'none';
+    document.getElementById('difficulty').style.display = 'block';
+}
+
+// Start a new game
+function startGame(ai=false, diff='easy') {
+    window.aiMode = ai;
+    window.difficulty = diff;
+    document.getElementById('menu').style.display = 'none';
+    document.getElementById('difficulty').style.display = 'none';
+
+    fetch('/start', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ai_mode: ai, difficulty: diff})
+    })
+    .then(res => res.json())
+    .then(data => {
+        board = data.board;
+        window.currentPlayer = data.current_player;
+        updateBoard(board);
+        startTimer();
+    });
+}
+
+// Update HTML board
+function updateBoard(b) {
+    board = b;
+    const table = document.getElementById('board');
+    for(let i=0;i<3;i++){
+        for(let j=0;j<3;j++){
+            table.rows[i].cells[j].innerText = board[i][j] === " " ? "" : board[i][j];
+        }
+    }
+}
+
+// Handle player click
+function handleMove(row, col){
+    if(board[row][col] !== " "){
+        return;
+    }
+
+    fetch('/move', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({row: row, col: col})
+    })
+    .then(res => res.json())
+    .then(data => {
+        if(data.error){
+            alert(data.error);
+            return;
+        }
+        updateBoard(data.board);
+        if(data.winner){
+            alert(data.winner === "Draw" ? "It's a Draw!" : data.winner + " Wins!");
+            return;
+        }
+        window.currentPlayer = data.current_player;
+        resetTimer();
+    });
+}
+
+// Timer functions
+function startTimer(){
+    clearInterval(timerInterval);
+    // Set timer according to AI difficulty
+    timeLeft = window.aiMode && window.difficulty ? {"easy":30,"medium":20,"hard":10}[window.difficulty] : 30;
+    document.getElementById("timer").innerText = `${window.currentPlayer}'s turn: ${timeLeft}s`;
+
+    timerInterval = setInterval(()=>{
+        timeLeft--;
+        document.getElementById("timer").innerText = `${window.currentPlayer}'s turn: ${timeLeft}s`;
+        if(timeLeft <= 0){
+            clearInterval(timerInterval);
+            handleTimeout();
+        }
+    },1000);
+}
+
+function resetTimer(){
+    clearInterval(timerInterval);
+    startTimer();
+}
+
+// Trigger automatic move if timer runs out
+function handleTimeout(){
+    if(window.aiMode && window.currentPlayer === 'X'){
+        // if human X, let AI move
+        autoAIMove();
+    } else {
+        // skip turn for 2-player
+        window.currentPlayer = window.currentPlayer === 'X' ? 'O' : 'X';
+        resetTimer();
+    }
+}
+
+// Automatic AI move when timer ends
+function autoAIMove(){
+    fetch('/move', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({row: -1, col: -1})  // server handles AI move when row,col=-1
+    })
+    .then(res => res.json())
+    .then(data=>{
+        updateBoard(data.board);
+        if(data.winner){
+            alert(data.winner === "Draw" ? "It's a Draw!" : data.winner + " Wins!");
+            return;
+        }
+        window.currentPlayer = data.current_player;
+        resetTimer();
+    });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Tic Tac Toe</title>
+    <script src="https://code.jquery.com/jquery-3.7.0.min.js"></script>
+    <style>
+        table {border-collapse: collapse;}
+        td {width: 60px; height: 60px; text-align: center; font-size: 40px; border: 1px solid black; cursor: pointer;}
+    </style>
+</head>
+<body>
+    <h2>Tic Tac Toe</h2>
+    <button onclick="start(false)">2 Player</button>
+    <button onclick="start(true)">Vs AI</button>
+    <br><br>
+    <label>Difficulty: </label>
+    <select id="difficulty">
+        <option value="easy">Easy</option>
+        <option value="medium">Medium</option>
+        <option value="hard">Hard</option>
+    </select>
+    <br><br>
+    <div id="board"></div>
+    <h3 id="status"></h3>
+
+<script>
+let ai_mode = false;
+
+function start(ai) {
+    ai_mode = ai;
+    $.ajax({
+        url: '/start',
+        type: 'POST',
+        contentType: 'application/json',
+        data: JSON.stringify({ai_mode: ai_mode, difficulty: $("#difficulty").val()}),
+        success: function(res) {
+            renderBoard(res.board);
+            $("#status").text("Player X's turn");
+        }
+    });
+}
+
+function renderBoard(board) {
+    let html = "<table>";
+    for (let i=0; i<3; i++) {
+        html += "<tr>";
+        for (let j=0; j<3; j++) {
+            html += `<td onclick="move(${i},${j})">${board[i][j]}</td>`;
+        }
+        html += "</tr>";
+    }
+    html += "</table>";
+    $("#board").html(html);
+}
+
+function move(row, col) {
+    $.ajax({
+        url: '/move',
+        type: 'POST',
+        contentType: 'application/json',
+        data: JSON.stringify({row: row, col: col}),
+        success: function(res) {
+            renderBoard(res.board);
+            if (res.winner) {
+                if (res.winner == "Draw") {
+                    $("#status").text("It's a draw!");
+                } else {
+                    $("#status").text(res.winner + " wins!");
+                }
+            } else {
+                $("#status").text(res.current_player + "'s turn");
+            }
+        }
+    });
+}
+</script>
+</body>
+</html>
