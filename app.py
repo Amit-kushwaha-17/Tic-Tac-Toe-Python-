@@ -1,9 +1,16 @@
+# app.py
 from flask import Flask, render_template, request, jsonify
+from flask_socketio import SocketIO, emit, join_room, leave_room
 import random
+import time
+import string
 
 app = Flask(__name__)
+socketio = SocketIO(app, cors_allowed_origins="*")
 
-# ---------- Helper Functions ----------
+# ---------------------------
+# Helpers & AI
+# ---------------------------
 def check_winner(board, player):
     for i in range(3):
         if board[i][0] == board[i][1] == board[i][2] == player:
@@ -17,141 +24,255 @@ def check_winner(board, player):
     return False
 
 def is_full(board):
-    for row in board:
-        if " " in row:
-            return False
-    return True
+    return all(cell != " " for row in board for cell in row)
 
 def all_empty_cells(board):
     return [(i, j) for i in range(3) for j in range(3) if board[i][j] == " "]
 
-# ---------- AI Logic ----------
 def find_best_move(board, player, difficulty):
     opponent = "O" if player == "X" else "X"
+    empty = all_empty_cells(board)
+    if not empty:
+        return None
 
+    # Hard: try winning, then block, else first empty
     if difficulty == "hard":
-        for i, j in all_empty_cells(board):
+        for i, j in empty:
             board[i][j] = player
             if check_winner(board, player):
                 board[i][j] = " "
                 return (i, j)
             board[i][j] = " "
-        for i, j in all_empty_cells(board):
+        for i, j in empty:
             board[i][j] = opponent
             if check_winner(board, opponent):
                 board[i][j] = " "
                 return (i, j)
             board[i][j] = " "
-        return all_empty_cells(board)[0]
-    elif difficulty == "medium":
-        if random.random() < 0.5:
-            for i, j in all_empty_cells(board):
-                board[i][j] = player
-                if check_winner(board, player):
-                    board[i][j] = " "
-                    return (i, j)
-                board[i][j] = " "
-            for i, j in all_empty_cells(board):
-                board[i][j] = opponent
-                if check_winner(board, opponent):
-                    board[i][j] = " "
-                    return (i, j)
-                board[i][j] = " "
-        return random.choice(all_empty_cells(board))
-    elif difficulty == "easy":
-        if random.random() < 0.2:
-            for i, j in all_empty_cells(board):
-                board[i][j] = player
-                if check_winner(board, player):
-                    board[i][j] = " "
-                    return (i, j)
-                board[i][j] = " "
-            for i, j in all_empty_cells(board):
-                board[i][j] = opponent
-                if check_winner(board, opponent):
-                    board[i][j] = " "
-                    return (i, j)
-                board[i][j] = " "
-        return random.choice(all_empty_cells(board))
+        return empty[0]
 
-# ---------- Global Game State ----------
-game_state = {
+    # Medium: sometimes smart, sometimes random
+    if difficulty == "medium":
+        if random.random() < 0.5:
+            return find_best_move(board, player, "hard")
+        return random.choice(empty)
+
+    # Easy: mostly random, occasional smart
+    if difficulty == "easy":
+        if random.random() < 0.2:
+            return find_best_move(board, player, "hard")
+        return random.choice(empty)
+
+# ---------------------------
+# Local (non-online) game state
+# ---------------------------
+local_game = {
     'board': [[" "]*3 for _ in range(3)],
     'current_player': 'X',
     'ai_mode': False,
     'difficulty': 'easy',
 }
 
-# ---------- Routes ----------
+def reset_local_game(ai_mode=False, difficulty='easy'):
+    local_game['board'] = [[" "]*3 for _ in range(3)]
+    local_game['current_player'] = 'X'
+    local_game['ai_mode'] = ai_mode
+    local_game['difficulty'] = difficulty
+    # If AI hard and AI starts first (optional behavior), make first move:
+    if ai_mode and difficulty == 'hard':
+        r, c = find_best_move(local_game['board'], 'O', difficulty)
+        if r is not None:
+            local_game['board'][r][c] = 'O'
+            local_game['current_player'] = 'X'
+
+# ---------------------------
+# Online games store (room-based)
+# ---------------------------
+# games[room_id] = {
+#   'board': [[...]],
+#   'current_player': 'X',
+#   'players': [sid1, sid2],
+#   'sid_to_symbol': {sid1:'X', sid2:'O'}
+# }
+games = {}
+
+def new_room_id(n=6):
+    return ''.join(random.choice(string.ascii_lowercase+string.digits) for _ in range(n))
+
+# ---------------------------
+# Routes: HTML + REST endpoints
+# ---------------------------
 @app.route('/')
 def index():
     return render_template('game.html')
 
 @app.route('/start', methods=['POST'])
 def start_game():
-    data = request.get_json()
-    ai_mode = data.get('ai_mode', False)
+    data = request.get_json() or {}
+    ai_mode = bool(data.get('ai_mode', False))
     difficulty = data.get('difficulty', 'easy')
-    game_state['board'] = [[" "]*3 for _ in range(3)]
-    game_state['current_player'] = 'X'
-    game_state['ai_mode'] = ai_mode
-    game_state['difficulty'] = difficulty
-
-    # If AI is hard and should start first
-    if ai_mode and difficulty == 'hard':
-        row, col = find_best_move(game_state['board'], 'O', difficulty)
-        game_state['board'][row][col] = 'O'
-        game_state['current_player'] = 'X'
-
+    reset_local_game(ai_mode, difficulty)
     return jsonify({
-        'board': game_state['board'],
-        'current_player': game_state['current_player']
+        'board': local_game['board'],
+        'current_player': local_game['current_player'],
+        'ai_mode': local_game['ai_mode'],
+        'difficulty': local_game['difficulty']
     })
 
+@app.route('/reset', methods=['POST'])
+def reset_route():
+    reset_local_game(local_game['ai_mode'], local_game['difficulty'])
+    return jsonify({'board': local_game['board'], 'current_player': local_game['current_player']})
+
 @app.route('/move', methods=['POST'])
-def make_move():
-    data = request.get_json()
+def move_route():
+    """Handle local (non-online) moves.
+       Accepts row,col. If row==-1 and col==-1 -> timer-triggered AI move (if appropriate).
+    """
+    data = request.get_json() or {}
     row = data.get('row')
     col = data.get('col')
 
     # Timer-triggered AI move
     if row == -1 and col == -1:
-        if game_state['ai_mode'] and game_state['current_player'] == 'O':
-            row, col = find_best_move(game_state['board'], 'O', game_state['difficulty'])
-            game_state['board'][row][col] = 'O'
-            game_state['current_player'] = 'X'
-    else:
-        # Normal player move
-        if game_state['board'][row][col] != " ":
-            return jsonify({'error': 'Cell already occupied!'})
-        game_state['board'][row][col] = game_state['current_player']
-        # Switch turn
-        game_state['current_player'] = 'O' if game_state['current_player'] == 'X' else 'X'
+        if local_game['ai_mode'] and local_game['current_player'] == 'O':
+            # simulate thinking delay on server side (short)
+            time.sleep(1.2)
+            mv = find_best_move(local_game['board'], 'O', local_game['difficulty'])
+            if mv:
+                r, c = mv
+                local_game['board'][r][c] = 'O'
+                # check winner
+                if check_winner(local_game['board'], 'O'):
+                    return jsonify({'board': local_game['board'], 'current_player': local_game['current_player'], 'winner': 'O'})
+                if is_full(local_game['board']):
+                    return jsonify({'board': local_game['board'], 'current_player': local_game['current_player'], 'winner': 'Draw'})
+                local_game['current_player'] = 'X'
+            return jsonify({'board': local_game['board'], 'current_player': local_game['current_player'], 'winner': None})
+        return jsonify({'board': local_game['board'], 'current_player': local_game['current_player'], 'winner': None})
 
-        # If AI mode and it's AI's turn
-        if game_state['ai_mode'] and game_state['current_player'] == 'O':
-            row_ai, col_ai = find_best_move(game_state['board'], 'O', game_state['difficulty'])
-            game_state['board'][row_ai][col_ai] = 'O'
-            game_state['current_player'] = 'X'
+    # normal local human move
+    if row is None or col is None:
+        return jsonify({'error': 'Invalid move'}), 400
 
-    # Check winner
+    if not (0 <= row < 3 and 0 <= col < 3):
+        return jsonify({'error': 'Out of range'}), 400
+
+    if local_game['board'][row][col] != " ":
+        return jsonify({'error': 'Cell occupied'}), 400
+
+    local_game['board'][row][col] = local_game['current_player']
+    # check winner
+    if check_winner(local_game['board'], local_game['current_player']):
+        winner = local_game['current_player']
+        return jsonify({'board': local_game['board'], 'current_player': local_game['current_player'], 'winner': winner})
+    if is_full(local_game['board']):
+        return jsonify({'board': local_game['board'], 'current_player': local_game['current_player'], 'winner': 'Draw'})
+
+    # switch turn
+    local_game['current_player'] = 'O' if local_game['current_player'] == 'X' else 'X'
+
+    # If AI mode and it's now AI's turn -> make AI move immediately (client usually calls /move with row=-1 via timer)
+    if local_game['ai_mode'] and local_game['current_player'] == 'O':
+        # do nothing here — let client trigger timer AI move (or you can perform AI here)
+        pass
+
+    return jsonify({'board': local_game['board'], 'current_player': local_game['current_player'], 'winner': None})
+
+# ---------------------------
+# Socket.IO (online multiplayer)
+# ---------------------------
+@socketio.on('create_room')
+def handle_create_room(data):
+    room = new_room_id()
+    sid = request.sid
+    join_room(room)
+    games[room] = {
+        'board': [[" "]*3 for _ in range(3)],
+        'current_player': 'X',
+        'players': [sid],
+        'sid_to_symbol': {sid: 'X'}
+    }
+    emit('room_created', {'room': room, 'symbol': 'X'})
+
+@socketio.on('join_room')
+def handle_join_room(data):
+    room = data.get('room')
+    sid = request.sid
+    if room not in games:
+        emit('join_error', {'error': 'Room not found'})
+        return
+    game = games[room]
+    if len(game['players']) >= 2:
+        emit('join_error', {'error': 'Room full'})
+        return
+    # add second player
+    join_room(room)
+    game['players'].append(sid)
+    game['sid_to_symbol'][sid] = 'O'
+    # start game: broadcast board and assign roles
+    emit('room_joined', {'room': room, 'symbol': 'O', 'board': game['board']})
+    if len(game['players']) == 2:
+        socketio.emit('start_game', {
+            'room': room,
+            'board': game['board'],
+            'current_player': game['current_player']
+        }, room=room)
+
+@socketio.on('socket_move')
+def handle_socket_move(data):
+    room = data.get('room')
+    row = data.get('row')
+    col = data.get('col')
+    sid = request.sid
+
+    if room not in games:
+        emit('move_error', {'error': 'Room not found'})
+        return
+
+    game = games[room]
+    board = game['board']
+    current_player = game['current_player']
+    symbol = game['sid_to_symbol'].get(sid)
+
+    # Validate move
+    if symbol != current_player or board[row][col] != " ":
+        emit('move_error', {'error': 'Invalid move'})
+        return
+
+    board[row][col] = symbol
+
+    # Check for winner or draw
     winner = None
-    if check_winner(game_state['board'], 'X'):
-        winner = 'X'
-    elif check_winner(game_state['board'], 'O'):
-        winner = 'O'
-    elif is_full(game_state['board']):
-        winner = 'Draw'
+    if check_winner(board, symbol):
+        winner = symbol
+    elif is_full(board):
+        winner = "draw"
 
-    return jsonify({
-        'board': game_state['board'],
-        'current_player': game_state['current_player'],
+    # Switch turn if game not over
+    if not winner:
+        game['current_player'] = 'O' if current_player == 'X' else 'X'
+
+    # Emit update to both players
+    socketio.emit('update_board', {
+        'board': board,
+        'current_player': game['current_player'],
         'winner': winner
-    })
+    }, room=room)
 
-@app.route('/favicon.ico')
-def favicon():
-    return app.send_static_file('favicon.ico')
+@socketio.on('leave_room')
+def handle_leave(data):
+    room = data.get('room')
+    sid = request.sid
+    if room in games:
+        game = games[room]
+        if sid in game['players']:
+            leave_room(room)
+            game['players'].remove(sid)
+            game['sid_to_symbol'].pop(sid, None)
+        # if no players remain, delete room
+        if not game['players']:
+            del games[room]
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    socketio.run(app, debug=True)

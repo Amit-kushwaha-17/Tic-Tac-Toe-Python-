@@ -1,182 +1,359 @@
-<!DOCTYPE html>
+<!-- templates/game.html -->
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <title>Tic Tac Toe</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
+  <meta charset="utf-8">
+  <title>Tic Tac Toe</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
 </head>
 <body>
-<div class="container">
+  <div class="container">
     <h1>Tic Tac Toe</h1>
 
+    <!-- Menu -->
+    <div id="menu" class="menu">
+      <button class="btn" onclick="openLocal2p()">Local 2 Player</button>
+      <button class="btn" onclick="openAIOptions()">Play vs AI</button>
+      <button class="btn" onclick="openOnline()">Online Multiplayer</button>
+    </div>
+
+    <!-- AI difficulty -->
+    <div id="aiOptions" class="menu hidden">
+      <p>Select AI difficulty</p>
+      <button class="btn" onclick="startLocalGame(true,'easy')">Easy</button>
+      <button class="btn" onclick="startLocalGame(true,'medium')">Medium</button>
+      <button class="btn" onclick="startLocalGame(true,'hard')">Hard</button>
+      <button class="btn ghost" onclick="backToMenu()">Back</button>
+    </div>
+
+    <!-- Online create/join -->
+    <div id="onlineOptions" class="menu hidden">
+      <p>Online Multiplayer</p>
+      <button class="btn" onclick="createRoom()">Create Multiplayer Room</button>
+      <div style="margin-top:10px;">
+        <input id="joinRoomInput" placeholder="Room id" />
+        <button class="btn" onclick="joinRoom()">Join Room</button>
+      </div>
+      <button class="btn ghost" onclick="backToMenu()">Back</button>
+      <p id="onlineMsg" style="margin-top:8px;color:#444"></p>
+    </div>
+
     <!-- Timer -->
-    <div id="timer">X's turn: 30s</div>
+    <div id="timer" class="timer hidden">X's turn: 30s</div>
 
-    <!-- Game mode selection -->
-    <div id="menu">
-        <label>Select Mode:</label>
-        <button onclick="startGame(false)">2 Player</button>
-        <button onclick="showDifficulty()">Play vs AI</button>
+    <!-- Board -->
+    <div id="board" class="board hidden"></div>
+
+    <!-- Controls -->
+    <div id="controls" class="controls hidden">
+      <button onclick="resetGame()" class="btn">Reset / Replay</button>
+      <button onclick="returnToMenu()" class="btn ghost">Return to Menu</button>
     </div>
 
-    <!-- Difficulty selection -->
-    <div id="difficulty" style="display:none;">
-        <label>Select AI Difficulty:</label>
-        <button onclick="startGame(true, 'easy')">Easy</button>
-        <button onclick="startGame(true, 'medium')">Medium</button>
-        <button onclick="startGame(true, 'hard')">Hard</button>
+    <!-- Room Code Display (for multiplayer) -->
+    <div id="multiplayer-room-code" style="display:none;">
+      <strong>Room Code:</strong> <span id="room-code"></span>
+      <br>
+      Share this code with your friend to join!
     </div>
-
-    <!-- Game board -->
-    <table id="board">
-        <tr>
-            <td onclick="handleMove(0,0)"></td>
-            <td onclick="handleMove(0,1)"></td>
-            <td onclick="handleMove(0,2)"></td>
-        </tr>
-        <tr>
-            <td onclick="handleMove(1,0)"></td>
-            <td onclick="handleMove(1,1)"></td>
-            <td onclick="handleMove(1,2)"></td>
-        </tr>
-        <tr>
-            <td onclick="handleMove(2,0)"></td>
-            <td onclick="handleMove(2,1)"></td>
-            <td onclick="handleMove(2,2)"></td>
-        </tr>
-    </table>
-
-    <!-- Reset / Replay -->
-    <div id="controls" style="margin-top:15px;">
-        <button onclick="startGame(window.aiMode, window.difficulty)">Reset / Replay</button>
-    </div>
+    <div id="waiting-opponent" style="display:none; color: orange;">
+    Waiting for opponent to join...
 </div>
+  </div>
+
+  <!-- Modal popup -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-content">
+      <h2 id="modalMessage"></h2>
+      <div style="margin-top:12px;">
+        <button class="btn" onclick="playAgain()">Play Again</button>
+        <button class="btn ghost" onclick="returnToMenu()">Return to Menu</button>
+        <button class="btn ghost" onclick="exitPage()">Exit</button>
+      </div>
+    </div>
+  </div>
 
 <script>
-let board = [];
-window.currentPlayer = 'X';
-window.aiMode = false;
-window.difficulty = 'easy';
+/* --- global variables --- */
+const socket = io();
+let localBoard = [];
+let currentPlayer = 'X';
+let aiMode = false;
+let difficulty = 'easy';
 let timerInterval = null;
 let timeLeft = 30;
+let onlineMode = false;
+let onlineRoom = null;
+let mySymbol = null;
 
-// Show difficulty buttons
-function showDifficulty() {
-    document.getElementById('menu').style.display = 'none';
-    document.getElementById('difficulty').style.display = 'block';
-}
+/* --- UI helpers --- */
+function show(el) { el.classList.remove('hidden'); }
+function hide(el) { el.classList.add('hidden'); }
 
-// Start a new game
-function startGame(ai=false, diff='easy') {
-    window.aiMode = ai;
-    window.difficulty = diff;
-    document.getElementById('menu').style.display = 'none';
-    document.getElementById('difficulty').style.display = 'none';
-
-    fetch('/start', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ai_mode: ai, difficulty: diff})
-    })
-    .then(res => res.json())
-    .then(data => {
-        board = data.board;
-        window.currentPlayer = data.current_player;
-        updateBoard(board);
-        startTimer();
-    });
-}
-
-// Update HTML board
-function updateBoard(b) {
-    board = b;
-    const table = document.getElementById('board');
-    for(let i=0;i<3;i++){
-        for(let j=0;j<3;j++){
-            table.rows[i].cells[j].innerText = board[i][j] === " " ? "" : board[i][j];
-        }
+/* --- build board --- */
+function buildBoardDom(board) {
+  const boardDiv = document.getElementById('board');
+  boardDiv.innerHTML = '';
+  for(let i=0;i<3;i++){
+    for(let j=0;j<3;j++){
+      const btn = document.createElement('button');
+      btn.className = 'cell';
+      btn.dataset.r = i; btn.dataset.c = j;
+      btn.innerText = board[i][j] === ' ' ? '' : board[i][j];
+      btn.onclick = () => cellClicked(i,j);
+      boardDiv.appendChild(btn);
     }
+  }
 }
 
-// Handle player click
-function handleMove(row, col){
-    if(board[row][col] !== " "){
-        return;
+/* --- menu actions --- */
+function openLocal2p(){
+  startLocalGame(false, 'easy');
+}
+function openAIOptions(){
+  hide(document.getElementById('menu'));
+  show(document.getElementById('aiOptions'));
+}
+function openOnline(){
+  hide(document.getElementById('menu'));
+  show(document.getElementById('onlineOptions'));
+}
+function backToMenu() {
+  // hide submenus
+  hide(document.getElementById('aiOptions'));
+  hide(document.getElementById('onlineOptions'));
+  // show main menu
+  show(document.getElementById('menu'));
+}
+
+/* --- start / reset for local modes --- */
+function startLocalGame(isAI, diff){
+  aiMode = !!isAI;
+  difficulty = diff || 'easy';
+  onlineMode = false;
+  mySymbol = null;
+  fetch('/start', {
+    method:'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ai_mode: aiMode, difficulty: difficulty})
+  })
+  .then(r => r.json())
+  .then(data => {
+    localBoard = data.board;
+    currentPlayer = data.current_player;
+    showGameUI();
+    buildBoardDom(localBoard);
+    startTimerForCurrent();
+    hide(document.getElementById('aiOptions'));
+  });
+}
+
+function resetGame(){
+  if(onlineMode){
+    // online reset is not implemented on server side
+    return;
+  }
+  fetch('/reset', {method:'POST'}).then(r=>r.json()).then(data=>{
+    localBoard = data.board;
+    currentPlayer = data.current_player;
+    buildBoardDom(localBoard);
+    startTimerForCurrent();
+  });
+}
+
+function showGameUI(){
+  hide(document.getElementById('menu'));
+  hide(document.getElementById('aiOptions'));
+  hide(document.getElementById('onlineOptions'));
+  show(document.getElementById('timer'));
+  show(document.getElementById('board'));
+  show(document.getElementById('controls'));
+}
+
+/* --- cell click handler --- */
+function cellClicked(r,c){
+  if(onlineMode){
+    if(!mySymbol) { alert('Waiting for room assignment'); return; }
+    if(mySymbol !== currentPlayer){ alert('Not your turn'); return; }
+    socket.emit('socket_move', {room: onlineRoom, row: r, col: c});
+    return;
+  }
+
+  if(localBoard[r][c] !== ' ') return;
+  fetch('/move', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({row: r, col: c})
+  })
+  .then(r => r.json())
+  .then(data => {
+    if(data.error){ alert(data.error); return; }
+    localBoard = data.board;
+    buildBoardDom(localBoard);
+    if(data.winner){
+      showModal(data.winner === 'Draw' ? "It's a Draw!" : `${data.winner} Wins!`);
+      return;
     }
+    currentPlayer = data.current_player;
+    startTimerForCurrent();
 
-    fetch('/move', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({row: row, col: col})
-    })
-    .then(res => res.json())
-    .then(data => {
-        if(data.error){
-            alert(data.error);
+    if(aiMode && currentPlayer === 'O'){
+      document.getElementById('timer').innerText = 'AI is thinking...';
+      setTimeout(()=> {
+        fetch('/move', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({row:-1, col:-1})
+        }).then(r=>r.json()).then(data2=>{
+          localBoard = data2.board;
+          buildBoardDom(localBoard);
+          if(data2.winner){
+            showModal(data2.winner === 'Draw'? "It's a Draw!" : `${data2.winner} Wins!`);
             return;
-        }
-        updateBoard(data.board);
-        if(data.winner){
-            alert(data.winner === "Draw" ? "It's a Draw!" : data.winner + " Wins!");
-            return;
-        }
-        window.currentPlayer = data.current_player;
-        resetTimer();
-    });
+          }
+          currentPlayer = data2.current_player;
+          startTimerForCurrent();
+        });
+      }, 600);
+    }
+  });
 }
 
-// Timer functions
-function startTimer(){
-    clearInterval(timerInterval);
-    // Set timer according to AI difficulty
-    timeLeft = window.aiMode && window.difficulty ? {"easy":30,"medium":20,"hard":10}[window.difficulty] : 30;
-    document.getElementById("timer").innerText = `${window.currentPlayer}'s turn: ${timeLeft}s`;
-
-    timerInterval = setInterval(()=>{
-        timeLeft--;
-        document.getElementById("timer").innerText = `${window.currentPlayer}'s turn: ${timeLeft}s`;
-        if(timeLeft <= 0){
-            clearInterval(timerInterval);
-            handleTimeout();
-        }
-    },1000);
+/* --- timer --- */
+function startTimerForCurrent(){
+  clearInterval(timerInterval);
+  timeLeft = onlineMode ? 30 : (aiMode ? (difficulty==='hard'?10:difficulty==='medium'?20:30) : 30);
+  document.getElementById('timer').innerText = `${currentPlayer}'s turn: ${timeLeft}s`;
+  timerInterval = setInterval(()=>{
+    timeLeft--;
+    document.getElementById('timer').innerText = `${currentPlayer}'s turn: ${timeLeft}s`;
+    if(timeLeft <= 0){
+      clearInterval(timerInterval);
+      handleTimeout();
+    }
+  },1000);
 }
 
-function resetTimer(){
-    clearInterval(timerInterval);
-    startTimer();
-}
-
-// Trigger automatic move if timer runs out
 function handleTimeout(){
-    if(window.aiMode && window.currentPlayer === 'X'){
-        // if human X, let AI move
-        autoAIMove();
-    } else {
-        // skip turn for 2-player
-        window.currentPlayer = window.currentPlayer === 'X' ? 'O' : 'X';
-        resetTimer();
-    }
+  if(onlineMode){
+    alert('Time out! Turn skipped.');
+    return;
+  }
+  if(aiMode && currentPlayer === 'X'){
+    document.getElementById('timer').innerText = 'AI is thinking...';
+    fetch('/move', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({row:-1, col:-1})
+    }).then(r=>r.json()).then(data=>{
+      localBoard = data.board;
+      buildBoardDom(localBoard);
+      if(data.winner){ showModal(data.winner === 'Draw' ? "It's a Draw!" : `${data.winner} Wins!`); return; }
+      currentPlayer = data.current_player;
+      startTimerForCurrent();
+    });
+    return;
+  }
+  currentPlayer = currentPlayer === 'X' ? 'O' : 'X';
+  startTimerForCurrent();
 }
 
-// Automatic AI move when timer ends
-function autoAIMove(){
-    fetch('/move', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({row: -1, col: -1})  // server handles AI move when row,col=-1
-    })
-    .then(res => res.json())
-    .then(data=>{
-        updateBoard(data.board);
-        if(data.winner){
-            alert(data.winner === "Draw" ? "It's a Draw!" : data.winner + " Wins!");
-            return;
-        }
-        window.currentPlayer = data.current_player;
-        resetTimer();
-    });
+/* --- modal --- */
+function showModal(msg){
+  document.getElementById('modalMessage').innerText = msg;
+  show(document.getElementById('modal'));
+  clearInterval(timerInterval);
+}
+function hideModal(){ hide(document.getElementById('modal')); }
+function playAgain(){
+  hideModal();
+  if(onlineMode){
+    // online reset not implemented
+    return;
+  }
+  resetGame();
+}
+function returnToMenu(){
+  hide(document.getElementById('timer'));
+  hide(document.getElementById('board'));
+  hide(document.getElementById('controls'));
+  hide(document.getElementById('modal'));
+  show(document.getElementById('menu'));
+  document.getElementById('onlineMsg').innerText = '';
+  if(onlineMode && onlineRoom){
+    socket.emit('leave_room', {room: onlineRoom});
+    onlineMode = false;
+    onlineRoom = null;
+    mySymbol = null;
+  }
+}
+function exitPage(){ window.location.href = '/'; }
+
+/* --- online: create/join room handlers --- */
+function createRoom(){ socket.emit('create_room', {});
+ document.getElementById('waiting-opponent').style.display = 'block';
+ }
+function joinRoom(){
+  const room = document.getElementById('joinRoomInput').value.trim();
+  if(!room) { document.getElementById('onlineMsg').innerText = 'Enter a room id to join.'; return; }
+  socket.emit('join_room', {room: room});
+}
+
+/* --- socket events --- */
+socket.on('room_created', data => {
+  const room = data.room;
+  mySymbol = data.symbol;
+  onlineMode = true;
+  onlineRoom = room;
+  document.getElementById('onlineMsg').innerText = `Room created: ${room}. Waiting for player to join...`;
+  showGameUI();
+  buildBoardDom([[" "," "," "],[" "," "," "],[" "," "," "]]);
+  currentPlayer = 'X';
+  startTimerForCurrent();
+});
+socket.on('room_joined', data => {
+  mySymbol = data.symbol;
+  onlineMode = true;
+  onlineRoom = data.room;
+  document.getElementById('onlineMsg').innerText = `Joined room ${data.room} as ${mySymbol}`;
+  showGameUI();
+  buildBoardDom(data.board);
+  startTimerForCurrent();
+});
+socket.on('start_game', function(data) {
+    document.getElementById('waiting-opponent').style.display = 'none';
+    // Initialize board and start the game
+    startTimer(); // <-- Only start timer here!
+});
+socket.on('game_update', data => {
+  buildBoardDom(data.board);
+  if(data.winner){
+    showModal(data.winner === 'Draw' ? "It's a Draw!" : `${data.winner} Wins!`);
+    return;
+  }
+  currentPlayer = data.current_player;
+  startTimerForCurrent();
+});
+socket.on('move_error', data => { alert(data.error); });
+socket.on('join_error', data => { document.getElementById('onlineMsg').innerText = data.error || 'Join failed'; });
+socket.on('room_created', function(data) {
+    document.getElementById('multiplayer-room-code').style.display = 'block';
+    document.getElementById('room-code').textContent = data.room;
+    document.getElementById('waiting-opponent').style.display = 'block';
+    alert("Room Code: " + data.room + "\nShare this code with your friend to join!");
+});
+socket.on('update_board', function(data) {
+    buildBoardDom(data.board);
+    if(data.winner){
+      showModal(data.winner === 'Draw' ? "It's a Draw!" : `${data.winner} Wins!`);
+      return;
+    }
+    currentPlayer = data.current_player;
+    startTimerForCurrent();
+});
+
+// Example timer function
+function startTimer() {
+    // Your timer logic here
+    console.log("Timer started!");
 }
 </script>
 </body>
